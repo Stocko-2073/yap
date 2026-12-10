@@ -24,7 +24,9 @@ constexpr int64_t kKeycodeF11 = 103;
 class Hotkey {
 public:
     // Called on the main thread. `down` is true on press, false on release.
-    using Callback = std::function<void(bool down)>;
+    // `shift` is whether Shift was held on that edge: Shift+F11 is the same
+    // push-to-talk with lowercase output, not a second hotkey.
+    using Callback = std::function<void(bool down, bool shift)>;
 
     ~Hotkey();
 

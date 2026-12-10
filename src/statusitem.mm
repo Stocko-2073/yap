@@ -101,10 +101,12 @@ static NSString * symbol_for(yap::State s) {
         [m addItem:it];
     }
     if (p.ok()) {
-        NSMenuItem * it = [[NSMenuItem alloc] initWithTitle:@"Hold F11 to dictate"
-                                                     action:nil keyEquivalent:@""];
-        it.enabled = NO;
-        [m addItem:it];
+        for (NSString * hint in @[@"Hold F11 to dictate", @"Hold ⇧F11 for all lowercase"]) {
+            NSMenuItem * it = [[NSMenuItem alloc] initWithTitle:hint
+                                                         action:nil keyEquivalent:@""];
+            it.enabled = NO;
+            [m addItem:it];
+        }
     }
 
     [m addItem:[NSMenuItem separatorItem]];

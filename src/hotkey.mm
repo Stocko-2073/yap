@@ -38,12 +38,15 @@ static CGEventRef tap_callback(CGEventTapProxy proxy, CGEventType type,
     }
 
     const bool down = (type == kCGEventKeyDown);
+    // Read from the event, not from CGEventSourceFlagsState on the main thread:
+    // by the time the hop below lands, the user may already have let go of Shift.
+    const bool shift = (CGEventGetFlags(event) & kCGEventFlagMaskShift) != 0;
 
     // The callback must do essentially nothing. WindowServer disables taps whose
     // callback is slow, and the threshold is undocumented -- so hop to the main
     // queue and return immediately. Never do work inline here.
     Hotkey::Callback cb = hk->cb_;
-    if (cb) dispatch_async(dispatch_get_main_queue(), ^{ cb(down); });
+    if (cb) dispatch_async(dispatch_get_main_queue(), ^{ cb(down, shift); });
 
     // Swallow both edges. Passing only one through leaves apps with an orphan
     // keyUp, which Electron and Java apps mishandle.
@@ -99,7 +102,8 @@ bool Hotkey::start(Callback cb) {
     }];
     timer_ = (void *) CFBridgingRetain(t);
 
-    YAP_LOG("event tap installed (F11, keycode %lld, suppressing)", (long long) kKeycodeF11);
+    YAP_LOG("event tap installed (F11 and Shift+F11, keycode %lld, suppressing)",
+            (long long) kKeycodeF11);
     return true;
 }
 
