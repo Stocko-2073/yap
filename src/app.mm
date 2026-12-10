@@ -29,6 +29,16 @@ static constexpr double kMaxHoldSeconds   = 120.0;
 static constexpr double kFirstUpdateAsk   = 15.0;
 static constexpr double kUpdateAskEvery   = 6 * 60 * 60;
 
+// Unicode-aware, not a byte-wise tolower: Parakeet v3 transcribes two dozen
+// European languages, and tolower leaves É, Ü and Ł exactly as they were. Not the
+// localized variant either -- a Turkish system locale would turn "I" into a
+// dotless "ı" in English text.
+static std::string lowercased(const std::string & s) {
+    NSString * ns = [NSString stringWithUTF8String:s.c_str()];
+    if (!ns) return s;   // not valid UTF-8; inject_text reports that on its own
+    return std::string(ns.lowercaseString.UTF8String);
+}
+
 @implementation YapAppDelegate {
     YapStatusItem *                _status;
     YapAudio *                     _audio;
@@ -52,6 +62,7 @@ static constexpr double kUpdateAskEvery   = 6 * 60 * 60;
     uint64_t           _cursor;
     uint64_t           _armGen;       // engine generation _cursor is expressed in
     double             _utteranceRate;
+    BOOL               _lowercase;    // Shift was held on this press (Shift+F11)
 }
 
 - (void)applicationDidFinishLaunching:(NSNotification *)note {
@@ -225,9 +236,9 @@ static bool screen_is_usable() {
     if (!_hotkey) {
         _hotkey = std::make_unique<yap::Hotkey>();
         __weak YapAppDelegate * weakSelf = self;
-        if (!_hotkey->start([weakSelf](bool down) {
+        if (!_hotkey->start([weakSelf](bool down, bool shift) {
                 YapAppDelegate * s = weakSelf;
-                if (s) down ? [s onKeyDown] : [s onKeyUp];
+                if (s) down ? [s onKeyDown:shift] : [s onKeyUp:shift];
             })) {
             _hotkey.reset();
             YAP_WARN("hotkey install failed; will retry");
@@ -262,7 +273,7 @@ static bool screen_is_usable() {
 
 #pragma mark - hotkey
 
-- (void)onKeyDown {
+- (void)onKeyDown:(BOOL)shift {
     if (_recording) return;
 
     // While secure input is on we receive no key events at all, so seeing this
@@ -294,6 +305,7 @@ static bool screen_is_usable() {
     _utteranceRate = rate;
     _utterance.clear();
     _pressedAt  = [NSDate date];
+    _lowercase  = shift;
     _recording  = YES;
 
     [self cancelIdleTimer];
@@ -301,8 +313,9 @@ static bool screen_is_usable() {
 
     _drainTimer = [NSTimer scheduledTimerWithTimeInterval:kDrainInterval repeats:YES
                                                     block:^(NSTimer * t) { [self drain]; }];
-    YAP_INFO("recording from frame %llu (preroll %llu @ %.0f Hz)",
-             (unsigned long long) _startFrame, (unsigned long long) preroll, rate);
+    YAP_INFO("recording from frame %llu (preroll %llu @ %.0f Hz)%{public}s",
+             (unsigned long long) _startFrame, (unsigned long long) preroll, rate,
+             shift ? " — Shift held, output will be lowercase" : "");
 }
 
 // The frame timeline restarts at zero with every new engine, so a rebuild during a
@@ -344,13 +357,20 @@ static bool screen_is_usable() {
     const double held = [[NSDate date] timeIntervalSinceDate:_pressedAt];
     if (held > kMaxHoldSeconds) {
         YAP_WARN("hold exceeded %.0f s — finishing early", kMaxHoldSeconds);
-        [self onKeyUp];
+        [self onKeyUp:NO];
     }
 }
 
-- (void)onKeyUp {
+- (void)onKeyUp:(BOOL)shift {
     if (!_recording) return;
     _recording = NO;
+    // Either edge counts. Shift+F11 is two keys, and whichever order they go down
+    // in, the intent is the same -- so Shift added mid-hold and still down at
+    // release means lowercase just as much as Shift down before F11 does.
+    if (shift && !_lowercase) {
+        YAP_INFO("Shift held at release — output will be lowercase");
+        _lowercase = YES;
+    }
     [_drainTimer invalidate]; _drainTimer = nil;
 
     const double held = [[NSDate date] timeIntervalSinceDate:_pressedAt];
@@ -393,6 +413,10 @@ static bool screen_is_usable() {
         return;
     }
 
+    // Copied out of the ivar now: jobs queue, so by the time this one finishes the
+    // user may already be holding the key for the next, with or without Shift.
+    const bool lowercase = _lowercase;
+
     __weak YapAppDelegate * weakSelf = self;
     _pipe->submit(std::move(pcm16k), yap::settings::style(),
         // on_stage: worker thread -> main
@@ -405,15 +429,15 @@ static bool screen_is_usable() {
             });
         },
         // on_done: worker thread -> main
-        [weakSelf](yap::Result r) {
+        [weakSelf, lowercase](yap::Result r) {
             dispatch_async(dispatch_get_main_queue(), ^{
                 YapAppDelegate * s = weakSelf; if (!s) return;
-                [s finish:r];
+                [s finish:r lowercase:lowercase];
             });
         });
 
     // Deliberately NOT calling armedIdleAndSchedule here: the job is still in
-    // flight. -finish: owns the transition back to Armed and starts the idle
+    // flight. -finish:lowercase: owns the transition back to Armed and starts the idle
     // countdown, otherwise the countdown begins before the work completes and the
     // menu-bar state briefly lies about what is happening.
     _utterance.clear();
@@ -429,20 +453,26 @@ static bool screen_is_usable() {
     }
 }
 
-- (void)finish:(const yap::Result &)r {
+- (void)finish:(const yap::Result &)r lowercase:(bool)lowercase {
     if (!r.ok || r.text.empty()) {
         YAP_LOG("nothing to insert");
         [self armedIdleAndSchedule];
         return;
     }
 
+    // Applied to the normalizer's output, not handed to it as a style: s1-mini
+    // was trained on a fixed control line, and lowercasing is a guarantee about
+    // the result that no prompt can make.
+    const std::string text = lowercase ? lowercased(r.text) : r.text;
+
     [self setState:yap::State::Injecting];
-    const yap::InjectResult ir = yap::inject_text(r.text);
+    const yap::InjectResult ir = yap::inject_text(text);
 
     switch (ir) {
         case yap::InjectResult::Ok:
-            YAP_LOG("inserted %zu chars%{public}s", r.text.size(),
-                    r.normalized ? "" : " (raw transcript — normalizer declined)");
+            YAP_LOG("inserted %zu chars%{public}s%{public}s", text.size(),
+                    r.normalized ? "" : " (raw transcript — normalizer declined)",
+                    lowercase ? " (lowercased)" : "");
             [self armedIdleAndSchedule];
             break;
         case yap::InjectResult::BlockedSecureInput:
@@ -504,7 +534,7 @@ static bool screen_is_usable() {
 }
 
 // The setting changed under a countdown that was scheduled against the old value.
-// A press owns the timer for its duration and -onKeyUp reschedules from the new
+// A press owns the timer for its duration and -onKeyUp: reschedules from the new
 // value anyway, so an armed mic just needs the new deadline. A disarmed one has
 // nothing to tear down -- but if the new value is "never" it should not be
 // waiting for a press either, or picking "never" from the menu would look like

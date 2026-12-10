@@ -1,7 +1,8 @@
 # yap
 
 Push-to-talk dictation for macOS. Hold **F11**, speak, release — cleaned-up text is
-inserted into whatever window has focus. Dictation is entirely on-device: audio and
+inserted into whatever window has focus. Hold **Shift+F11** instead and the same text
+comes out all lowercase. Dictation is entirely on-device: audio and
 transcripts never leave the Mac. The one network request Yap makes is a daily update
 check against GitHub, and the menu turns it off.
 
