@@ -151,7 +151,7 @@ Two grants, both one-time:
 ## Updates
 
 Yap updates itself from this repo's [releases](https://github.com/Stocko-2073/yap/releases).
-Versions before 0.6.2 check `samw3/yap` instead. Those installs need a manual
+Those installs need a manual
 upgrade, or a newer release published on the old repo that switches them to this
 one. Keep the old repo available while supporting that update path. Pushing Git
 branches and tags to the new repo does not copy release assets; publish a DMG here
